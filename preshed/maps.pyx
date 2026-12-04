@@ -98,9 +98,13 @@ cdef class PreshMap:
     def __len__(self):
         cdef key_t filled
         with cython.critical_section(self):
-            # This might be atomic on some architectures
-            # but not everywhere, so needs a lock
-            filled = self.c_map.filled
+            # Keys 0 and 1 are the empty and deleted markers, so they're
+            # stored outside the table and aren't counted in "filled".
+            filled = (
+                self.c_map.filled
+                + self.c_map.is_empty_key_set
+                + self.c_map.is_del_key_set
+            )
         return filled
 
     def __contains__(self, object key_obj):
@@ -148,6 +152,7 @@ cdef void map_init(Pool mem, MapStruct* map_, size_t length) except *:
 
 cdef void map_set(Pool mem, MapStruct* map_, key_t key, void* value) except *:
     cdef Cell* cell
+    cdef size_t moved_from
     if key == EMPTY_KEY:
         map_.value_for_empty_key = value
         map_.is_empty_key_set = True
@@ -155,11 +160,18 @@ cdef void map_set(Pool mem, MapStruct* map_, key_t key, void* value) except *:
         map_.value_for_del_key = value
         map_.is_del_key_set = True
     else:
-        cell = _find_cell_for_insertion(map_.cells, map_.length, key)
+        moved_from = map_.length
+        cell = _find_cell_for_insertion(map_.cells, map_.length, key, &moved_from)
         if cell.key == EMPTY_KEY:
             map_.filled += 1
         cell.key = key
         cell.value = value
+        if moved_from != map_.length:
+            # The key moved into an earlier deleted cell, leaving its old cell
+            # deleted. Clear that up only now that the key is in its new cell:
+            # the backward walk stops there instead of emptying cells on the
+            # key's probe path.
+            _clear_deleted_run(map_, moved_from)
         if (map_.filled + 1) * 5 >= (map_.length * 3):
             _resize(mem, map_)
 
@@ -205,12 +217,38 @@ cdef void* map_clear(MapStruct* map_, const key_t key) noexcept nogil:
         return value
     else:
         cell = _find_cell(map_.cells, map_.length, key)
+        if cell.key != key:
+            # The key isn't in the table and _find_cell stopped at an empty
+            # cell. Leave it empty: marking it deleted would use up an empty
+            # cell without counting it in "filled", and once none were left,
+            # probing for a missing key would loop forever.
+            return NULL
+        value = cell.value
         cell.key = DELETED_KEY
-        # We shouldn't decrement the "filled" value here, as we're not actually
-        # making "empty" values -- deleted values aren't quite the same.
-        # Instead if we manage to insert into a deleted slot, we don't increment
-        # the fill rate.
-        return cell.value
+        # A deleted cell normally stays counted in "filled": probes must pass
+        # over it, so it isn't free the way an empty cell is, and inserting
+        # into it later doesn't increment "filled". But a deleted cell followed
+        # by an empty one is on no probe path that needs it, so we can make it
+        # empty again, along with any deleted cells directly before it.
+        _clear_deleted_run(map_, <size_t>(cell - map_.cells))
+        return value
+
+
+cdef inline void _clear_deleted_run(MapStruct* map_, size_t i) noexcept nogil:
+    # Linear probing stops at the first empty cell, so a deleted cell directly
+    # before an empty one is never passed over to reach a live key. Turn it
+    # back into an empty cell and repeat backwards. The run always ends: the
+    # table always has an empty cell, and the loop stops at any live key.
+    cdef size_t mask = map_.length - 1
+    if map_.cells[(i + 1) & mask].key != EMPTY_KEY:
+        return
+    while map_.cells[i].key == DELETED_KEY:
+        map_.cells[i].key = EMPTY_KEY
+        # map_get returns the value of the empty cell a probe stops at, so
+        # empty cells must hold NULL.
+        map_.cells[i].value = NULL
+        map_.filled -= 1
+        i = (i - 1) & mask
 
 
 cdef void* map_bulk_get(const MapStruct* map_, const key_t* keys, void** values,
@@ -258,10 +296,12 @@ cdef inline Cell* _find_cell(Cell* cells, const key_t size, const key_t key) noe
 
 
 @cython.cdivision
-cdef inline Cell* _find_cell_for_insertion(Cell* cells, const key_t size, const key_t key) noexcept nogil:
+cdef inline Cell* _find_cell_for_insertion(Cell* cells, const key_t size, const key_t key,
+                                           size_t* moved_from) noexcept nogil:
     """Find the correct cell to insert a value, which could be a previously
     deleted cell. If we cross a deleted cell and the key is in the table, we
-    mark the later cell as deleted, and return the earlier one."""
+    mark the later cell as deleted, set moved_from to its index, and return
+    the earlier one. Otherwise moved_from is left unchanged."""
     cdef Cell* deleted = NULL
     # Modulo for powers-of-two via bitwise &
     cdef key_t i = (key & (size - 1))
@@ -275,6 +315,7 @@ cdef inline Cell* _find_cell_for_insertion(Cell* cells, const key_t size, const 
             # If we're using a deleted cell and we also have the key, we mark
             # the later cell as deleted.
             cells[i].key = DELETED_KEY
+            moved_from[0] = i
         return deleted
     return &cells[i]
 
