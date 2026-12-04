@@ -79,3 +79,12 @@ def test_large_freqs():
     counts.smooth()
     assert counts.prob(oov) > 0
     assert counts.prob(oov) < counts.prob(i)
+
+
+def test_iter_yields_negative_counts():
+    counter = PreshCounter()
+    counter.inc(5, 3)
+    counter.inc(5, -10)
+    counter.inc(6, 2)
+    assert counter[5] == -7
+    assert sorted(counter) == [(5, -7), (6, 2)]
