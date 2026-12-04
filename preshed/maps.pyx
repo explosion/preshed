@@ -280,9 +280,19 @@ cdef inline Cell* _find_cell_for_insertion(Cell* cells, const key_t size, const 
 
 
 cdef void _resize(Pool mem, MapStruct* map_) except *:
-    cdef size_t new_size = map_.length * 2
     cdef Cell* old_cells = map_.cells
     cdef size_t old_size = map_.length
+    # Deleted cells count toward map_.filled, so a map whose keys are added and
+    # removed again reaches the resize threshold with few live keys. Doubling
+    # then would grow the table with every key it has ever held. When live keys
+    # fill under 30% of the cells, rehash at the same size instead: the rehash
+    # drops the deleted cells, and the map keeps room until the 60% threshold.
+    cdef size_t live = 0
+    cdef size_t j
+    for j in range(old_size):
+        if old_cells[j].key != EMPTY_KEY and old_cells[j].key != DELETED_KEY:
+            live += 1
+    cdef size_t new_size = old_size if live * 10 < old_size * 3 else old_size * 2
 
     map_.length = new_size
     map_.filled = 0
