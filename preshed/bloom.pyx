@@ -17,11 +17,17 @@ except ImportError:
 
 def calculate_size_and_hash_count(members, error_rate):
     """Calculate the optimal size in bits and number of hash functions for a
-    given number of members and error rate.  
+    given number of members and error rate.
     """
+    if members <= 0:
+        raise ValueError(f"members must be greater than 0, got {members}")
+    if not 0 < error_rate < 1:
+        raise ValueError(f"error_rate must be between 0 and 1, got {error_rate}")
     base = math.log(1 / (2 ** math.log(2)))
     bit_count = math.ceil((members * math.log(error_rate)) / base)
-    hash_count = math.floor((bit_count / members) * math.log(2))
+    # High error rates round down to 0 hash functions, and a filter with none
+    # reports every key as present.
+    hash_count = max(1, math.floor((bit_count / members) * math.log(2)))
     return (bit_count, hash_count)
 
 
@@ -83,11 +89,25 @@ cdef bytes bloom_to_bytes(const BloomStruct* bloom):
     return (<char *>ret.data())[:3*sizeof(key_t) + bloom.length]
 
 
-cdef void bloom_from_bytes(Pool mem, BloomStruct* bloom, bytes data):
+cdef void bloom_from_bytes(Pool mem, BloomStruct* bloom, bytes data) except *:
     cdef char* c_data = data;
     cdef key_t* i_data = <key_t*>c_data;
+    cdef size_t header = 3 * sizeof(key_t)
+    # Check the data before reading it: the bitfield length comes from the
+    # data itself, and a wrong one would read past the end of the buffer.
+    if len(data) < header:
+        raise ValueError(
+            f"Bloom filter data is too short: {len(data)} bytes, "
+            f"expected at least {header}"
+        )
+    cdef key_t length = i_data[1]
+    if length == 0 or length % sizeof(key_t) or len(data) != header + length:
+        raise ValueError(
+            f"Invalid Bloom filter data: {len(data)} bytes for a bitfield of "
+            f"{length} bytes"
+        )
     bloom.hcount = i_data[0]
-    bloom.length = i_data[1]
+    bloom.length = length
     bloom.seed = <uint32_t>i_data[2]
     bloom.bitfield = <key_t*>mem.alloc(bloom.length // sizeof(key_t), sizeof(key_t))
     for i in range(bloom.length // sizeof(key_t)):
@@ -95,6 +115,9 @@ cdef void bloom_from_bytes(Pool mem, BloomStruct* bloom, bytes data):
 
 
 cdef void bloom_init(Pool mem, BloomStruct* bloom, key_t hcount, key_t length, uint32_t seed) except *:
+    # Lookups take the hash modulo the length, so it can't be 0
+    if length == 0:
+        raise ValueError("BloomFilter size must be greater than 0")
     # size should be a multiple of the container size - round up
     if length % sizeof(key_t):
         length = math.ceil(length / sizeof(key_t)) * sizeof(key_t)

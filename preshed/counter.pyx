@@ -26,7 +26,8 @@ cdef class PreshCounter:
         cdef key_t key
         cdef void* value
         while map_iter(self.c_map, &i, &key, &value):
-            yield key, <size_t>value
+            # Counts are signed: casting to size_t turned negatives into huge values
+            yield key, <count_t>value
 
     def __getitem__(self, object key_obj):
         # See PreshMap.__getitem__: typed keys would go through Py_ssize_t
