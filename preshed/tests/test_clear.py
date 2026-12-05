@@ -7,6 +7,7 @@ import textwrap
 import pytest
 
 from ..maps import PreshMap
+from .map_helpers import get_after_clear
 
 
 def _run_with_timeout(code, timeout=60):
@@ -93,3 +94,23 @@ def test_matches_dict_with_missing_keys(seed):
     for key in list(expected):
         table.pop(key)
     assert len(table) == 0
+
+
+# 0 and 1 are EMPTY_KEY and DELETED_KEY, which are stored outside the cells.
+KEYS = [0, 1, 2, 2**64 - 1]
+
+
+@pytest.mark.parametrize("key", KEYS)
+def test_map_get_after_clear(key):
+    assert get_after_clear(key, 99) == 0
+
+
+@pytest.mark.parametrize("key", KEYS)
+def test_del_then_lookup(key):
+    table = PreshMap()
+    table[key] = 99
+    del table[key]
+    assert key not in table
+    assert table[key] is None
+    table[key] = 100
+    assert table[key] == 100
