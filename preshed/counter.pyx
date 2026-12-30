@@ -168,7 +168,7 @@ cdef void _fit_loglinear_model(double* output, count_t* sorted_r, count_t* Nr,
 cdef double _get_zr(int j, count_t* sorted_r, count_t Nr_j, int n_counts) except -1:
     cdef double r_i = sorted_r[j-1] if j >= 1 else 0
     cdef double r_j = sorted_r[j]
-    cdef double r_k = sorted_r[j+1] if (j+1) < n_counts else (2 * r_i - 1)
+    cdef double r_k = sorted_r[j+1] if (j+1) < n_counts else (2 * r_j - r_i)
     return 2 * Nr_j / (r_k - r_i)
 
 
@@ -191,4 +191,5 @@ cdef count_t _find_when_to_switch(count_t* sorted_r, count_t* Nr, double m, doub
         if abs(t_r - g_r) <= _variance(<double>r, <double>Nr[i], <double>Nr[i+1]):
             return r
     else:
-        return length - 1
+        # The Turing estimate can be used for every count but the last
+        return sorted_r[length-1]
