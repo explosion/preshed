@@ -60,6 +60,38 @@ def test_smooth_prob():
         assert p.smoother(count) < count
 
 
+@pytest.mark.parametrize(
+    "count_counts,expected",
+    [
+        ({1: 10, 2: 6}, {1: 1.2, 2: 2.225092}),
+        (
+            {1: 120, 2: 40, 3: 24, 4: 13, 5: 15, 6: 5},
+            {
+                1: 0.666590, 2: 1.577589, 3: 2.535222,
+                4: 3.510388, 5: 4.494059, 6: 5.482502,
+            },
+        ),
+        (
+            {1: 120, 2: 40, 3: 24, 6: 9},
+            {1: 0.465496, 2: 1.278713, 3: 2.184207, 6: 5.061721},
+        ),
+    ],
+)
+def test_smoothed_counts(count_counts, expected):
+    # Expected values from a plain Python version of simple Good-Turing
+    # (Gale and Sampson, 1995). count_counts maps r to the number of keys seen
+    # r times.
+    counter = PreshCounter()
+    key = 2
+    for r, n_r in count_counts.items():
+        for _ in range(n_r):
+            counter.inc(key, r)
+            key += 1
+    counter.smooth()
+    for r, r_star in expected.items():
+        assert counter.smoother(r) == pytest.approx(r_star, abs=1e-5)
+
+
 import os
 def test_large_freqs():
     if 'TEST_FILE_LOC' in os.environ:
